@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sonar de bolso</title>
+<meta name="claude:search" content="Sonar experimental que usa o alto-falante e o microfone do celular para estimar a distância até uma parede pelo eco. Mostra a distância e um gráfico dos ecos.">
+<style>
+:root{--bg:#f3f7f5;--fg:#10201a;--ac:#087a50;color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#07120d;--fg:#dff5ea;--ac:#35e09a;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#07120d;--fg:#dff5ea;--ac:#35e09a;color-scheme:dark}
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px system-ui,sans-serif;text-align:center}
+main{max-width:30rem;margin:auto;padding:1.5rem}
+#d{font-size:3.5rem;color:var(--ac);margin:1rem}
+canvas{width:100%;height:180px;border:1px solid var(--ac);border-radius:8px}
+button{font:inherit;padding:.8rem 2rem;border:0;border-radius:99px;background:var(--ac);color:var(--bg)}
+</style></head><body><main>
+<h1>Sonar de bolso</h1>
+<p>Aumente o volume e aponte a parte de baixo do celular para uma parede, entre 0,5 e 2 m.</p>
+<div id="d">—</div>
+<canvas id="c" width="600" height="360"></canvas>
+<p>0,3 m ← distância → 3 m</p>
+<button id="b">Medir</button>
+<p id="s" role="status"></p>
+</main><script>
+const $=id=>document.getElementById(id);
+$('b').onclick=async()=>{
+  let stream,ac;
+  $('b').disabled=true;$('s').textContent='Medindo, fique em silêncio…';
+  try{
+    if(navigator.audioSession)navigator.audioSession.type='play-and-record';
+    ac=new (window.AudioContext||window.webkitAudioContext)();
+    ac.resume();
+    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    await ac.resume();
+    const r=ac.sampleRate,L=Math.round(r*.005);
+    const chirp=new Float32Array(L);
+    for(let i=0;i<L;i++){const t=i/r;chirp[i]=Math.sin(2*Math.PI*(3000*t+5000*t*t/.01))*Math.sin(Math.PI*i/L)**2}
+    const buf=ac.createBuffer(1,L,r);buf.getChannelData(0).set(chirp);
+    const src=ac.createMediaStreamSource(stream),proc=ac.createScriptProcessor(4096,1,1),parts=[];
+    proc.onaudioprocess=e=>parts.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+    src.connect(proc);proc.connect(ac.destination);
+    for(let k=0;k<6;k++){const p=ac.createBufferSource();p.buffer=buf;p.connect(ac.destination);p.start(ac.currentTime+.4+k*.25)}
+    await new Promise(f=>setTimeout(f,2200));
+    proc.disconnect();src.disconnect();
+    const x=new Float32Array(parts.length*4096);parts.forEach((p,i)=>x.set(p,i*4096));
+    const corr=new Float32Array(Math.max(0,x.length-L));let max=0;
+    for(let i=0;i<corr.length;i++){let s=0;for(let j=0;j<L;j++)s+=x[i+j]*chirp[j];corr[i]=Math.abs(s);if(corr[i]>max)max=corr[i]}
+    const N=Math.round(r*2*3/343),sum=new Float32Array(N);let n=0;
+    for(let i=0;i<corr.length-N&&n<6;i++){
+      if(corr[i]<max*.5)continue;
+      let pk=i;for(let j=i;j<i+L*2;j++)if(corr[j]>corr[pk])pk=j;
+      for(let j=0;j<N;j++)sum[j]+=corr[pk+j]||0;
+      n++;i=pk+Math.round(r*.18);
+    }
+    if(max<.01||n<3){$('d').textContent='—';$('s').textContent='Sinal fraco. Aumente o volume e tente de novo.';return}
+    const a=Math.round(r*.6/343),env=[];
+    for(let i=a;i<N;i++){let m=0;for(let j=i;j<Math.min(N,i+12);j++)m=Math.max(m,sum[j]);env.push(m*(i/a))}
+    const top=Math.max(...env),best=env.indexOf(top)+a;
+    const g=$('c').getContext('2d');g.clearRect(0,0,600,360);
+    g.strokeStyle=getComputedStyle(document.body).color;g.lineWidth=3;g.beginPath();
+    env.forEach((v,i)=>g.lineTo(i/env.length*600,350-v/top*330));g.stroke();
+    $('d').textContent=(best/r*343/2).toFixed(2).replace('.',',')+' m';
+    $('s').textContent='Estimativa. Repita algumas vezes e compare.';
+  }catch(e){
+    $('s').textContent='Microfone indisponível. Abra este link no Safari (não dentro do app) e permita o microfone.';
+  }finally{
+    if(stream)stream.getTracks().forEach(t=>t.stop());
+    if(ac)ac.close();
+    $('b').disabled=false;
+  }
+};
+</script></body></html>
